@@ -1,163 +1,196 @@
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
-enum Type { GENERAL, CARDIAC, TRAUMA };
-enum Status { WAITING, IN_TREATMENT, DONE };
+#include <iomanip>
+#include <climits>
+#include <algorithm>
+
+using namespace std;
+
+enum TreatmentType { GENERAL = 0, CARDIAC = 1, TRAUMA = 2 };
+enum PatientStatus { WAITING, IN_TREATMENT, DONE };
 enum Strategy { PROPOSED, FIFO, SEVERITY_ONLY };
-enum State { FREE, BUSY, OFF };
-enum EventKind { ARRIVE, DETERIORATE, DOCTOR_ON, DOCTOR_OFF, ROOM_ON, ROOM_OFF };
+enum ResourceState { FREE, BUSY, OFF };
+enum EventType { ARRIVE, DETERIORATE, DOCTOR_ON, DOCTOR_OFF, ROOM_ON, ROOM_OFF };
 
 struct Patient {
-    int id, severity, arrival, due, duration;
-    Type type;
-    Status status;
-    int heapPos;
+    int id;
+    int severity;       
+    int arrivalTime;
+    int dueTime;
+    int treatmentDuration;
+    TreatmentType type;
+    PatientStatus status;
+    int heapPosition;
+
+    Patient() {
+        id = 0;
+        severity = 5;
+        arrivalTime = 0;
+        dueTime = 0;
+        treatmentDuration = 0;
+        type = GENERAL;
+        status = WAITING;
+        heapPosition = -1;
+    }
 };
 
 struct Resource {
     int id;
-    int capabilities;
-    State state;
+    int capabilities;   
+    ResourceState state;
     bool offPending;
     int busyMinutes;
+
+    Resource() {
+        id = 0;
+        capabilities = 0;
+        state = FREE;
+        offPending = false;
+        busyMinutes = 0;
+    }
 };
 
 struct Event {
     int time;
-    EventKind kind;
+    EventType kind;
     int id;
     int severity;
-    Type type;
+    TreatmentType type;
     int duration;
 };
 
-struct Assignment { Patient* patient; int doctorId, roomId; };
-struct Completion { int time, doctorId, roomId; Patient* patient; };
+struct Assignment {
+    Patient* patient;
+    int doctorIndex;
+    int roomIndex;
 
-bool canTreat(int capabilities, Type t) {
-    return (capabilities & (1 << t)) != 0;
-}
+    Assignment() {
+        patient = NULL;
+        doctorIndex = -1;
+        roomIndex = -1;
+    }
+};
+
+struct Completion {
+    int time;
+    int doctorIndex;
+    int roomIndex;
+    Patient* patient;
+};
 
 int allowedWait(int severity) {
-    const int limit[] = {0, 5, 15, 30, 60, 120};
-    if (severity < 1 || severity > 5) return 120;
-    return limit[severity];
+    if (severity == 1) return 5;
+    if (severity == 2) return 15;
+    if (severity == 3) return 30;
+    if (severity == 4) return 60;
+    return 120;
 }
 
-int tier(int severity) {
-    return severity == 1 ? 0 : severity == 2 ? 1 : 2;
+string typeName(TreatmentType type) {
+    if (type == GENERAL) return "GENERAL";
+    if (type == CARDIAC) return "CARDIAC";
+    return "TRAUMA";
 }
 
+string strategyName(Strategy strategy) {
+    if (strategy == PROPOSED) return "Proposed";
+    if (strategy == FIFO) return "FIFO";
+    return "Severity-only";
+}
 
-using namespace std;
+bool canTreat(int capabilities, TreatmentType type) {
+    int requiredBit = 1 << (int)type;
+    if ((capabilities & requiredBit) != 0) return true;
+    return false;
+}
 
-class AVLTree
-{
+class AVLTree {
 private:
-    struct Node
-    {
+    struct Node {
         Patient data;
-        Node *left;
-        Node *right;
+        Node* left;
+        Node* right;
         int height;
+
+        Node(const Patient& patient) {
+            data = patient;
+            left = NULL;
+            right = NULL;
+            height = 1;
+        }
     };
 
-    Node *root;
+    Node* root;
 
-    int height(Node *node) const
-    {
-        if (node == NULL)
-            return 0;
+    int nodeHeight(Node* node) {
+        if (node == NULL) return 0;
         return node->height;
     }
 
-int maxVal(int a, int b) const
-{
-    if (a > b)
-        return a;
-    else
+    int maximum(int a, int b) {
+        if (a > b) return a;
         return b;
-}
-
-    int balance(Node *node) const
-    {
-        if (node == NULL)
-            return 0;
-        return height(node->left) - height(node->right);
     }
 
-    Node *rotateRight(Node *y)
-    {
-        Node *x = y->left;
-        Node *temp = x->right;
+    int balanceFactor(Node* node) {
+        if (node == NULL) return 0;
+        return nodeHeight(node->left) - nodeHeight(node->right);
+    }
+
+    Node* rotateRight(Node* y) {
+        Node* x = y->left;
+        Node* middle = x->right;
 
         x->right = y;
-        y->left = temp;
+        y->left = middle;
 
-        y->height = 1 + maxVal(height(y->left), height(y->right));
-        x->height = 1 + maxVal(height(x->left), height(x->right));
+        y->height = 1 + maximum(nodeHeight(y->left), nodeHeight(y->right));
+        x->height = 1 + maximum(nodeHeight(x->left), nodeHeight(x->right));
+
         return x;
     }
 
-    Node *rotateLeft(Node *x)
-    {
-        Node *y = x->right;
-        Node *temp = y->left;
+    Node* rotateLeft(Node* x) {
+        Node* y = x->right;
+        Node* middle = y->left;
 
         y->left = x;
-        x->right = temp;
+        x->right = middle;
 
-        x->height = 1 + maxVal(height(x->left), height(x->right));
-        y->height = 1 + maxVal(height(y->left), height(y->right));
+        x->height = 1 + maximum(nodeHeight(x->left), nodeHeight(x->right));
+        y->height = 1 + maximum(nodeHeight(y->left), nodeHeight(y->right));
+
         return y;
     }
 
-    Node *insertNode(Node *node, const Patient &p)
-    {
-        if (node == NULL)
-        {
-            Node *newNode = new Node;
-            newNode->data = p;
-            newNode->left = NULL;
-            newNode->right = NULL;
-            newNode->height = 1;
-            return newNode;
-        }
+    Node* insertNode(Node* node, const Patient& patient) {
+        if (node == NULL) return new Node(patient);
 
-        if (p.id < node->data.id)
-        {
-            node->left = insertNode(node->left, p);
-        }
-        else if (p.id > node->data.id)
-        {
-            node->right = insertNode(node->right, p);
-        }
-        else
-        {
+        if (patient.id < node->data.id) {
+            node->left = insertNode(node->left, patient);
+        } else if (patient.id > node->data.id) {
+            node->right = insertNode(node->right, patient);
+        } else {
             return node;
         }
 
-        node->height = 1 + maxVal(height(node->left), height(node->right));
-        int b = balance(node);
+        node->height = 1 + maximum(nodeHeight(node->left), nodeHeight(node->right));
+        int balance = balanceFactor(node);
 
-
-        if (b > 1 && p.id < node->left->data.id)
+        if (balance > 1 && patient.id < node->left->data.id) {
             return rotateRight(node);
-
-
-        if (b < -1 && p.id > node->right->data.id)
+        }
+        if (balance < -1 && patient.id > node->right->data.id) {
             return rotateLeft(node);
-
-
-        if (b > 1 && p.id > node->left->data.id)
-        {
+        }
+        if (balance > 1 && patient.id > node->left->data.id) {
             node->left = rotateLeft(node->left);
             return rotateRight(node);
         }
-
-        if (b < -1 && p.id < node->right->data.id)
-        {
+        if (balance < -1 && patient.id < node->right->data.id) {
             node->right = rotateRight(node->right);
             return rotateLeft(node);
         }
@@ -165,931 +198,935 @@ int maxVal(int a, int b) const
         return node;
     }
 
-    Patient *findNode(Node *node, int id)
-    {
-        if (node == NULL)
-            return NULL;
-        if (id == node->data.id)
-            return &node->data;
-        if (id < node->data.id)
-            return findNode(node->left, id);
+    Patient* findNode(Node* node, int id) {
+        if (node == NULL) return NULL;
+        if (id == node->data.id) return &node->data;
+        if (id < node->data.id) return findNode(node->left, id);
         return findNode(node->right, id);
     }
 
-    void destroy(Node *node)
-    {
-        if (node == NULL)
-            return;
+    void destroy(Node* node) {
+        if (node == NULL) return;
         destroy(node->left);
         destroy(node->right);
         delete node;
     }
 
 public:
-    AVLTree()
-{
-    root = NULL;
-}
-
-    Patient *insert(const Patient &p)
-    {
-        if (find(p.id) != NULL)
-            return NULL;
-        root = insertNode(root, p);
-        return find(p.id);
+    AVLTree() {
+        root = NULL;
     }
 
-    Patient *find(int id)
-    {
-        return findNode(root, id);
-    }
-
-    int getHeight() const
-    {
-        return height(root);
-    }
-
-    ~AVLTree()
-    {
+    ~AVLTree() {
         destroy(root);
+    }
+
+    Patient* insert(const Patient& patient) {
+        if (find(patient.id) != NULL) return NULL;
+        root = insertNode(root, patient);
+        return find(patient.id);
+    }
+
+    Patient* find(int id) {
+        return findNode(root, id);
     }
 };
 
-
-class EventQueue
-{
+class EventQueue {
 private:
-    struct Node
-    {
+    struct Node {
         Event data;
-        Node *next;
+        Node* next;
     };
 
-    Node *frontNode;
-    Node *rearNode;
+    Node* frontNode;
+    Node* rearNode;
 
 public:
-    EventQueue()
-{
-    frontNode = NULL;
-    rearNode = NULL;
-}
+    EventQueue() {
+        frontNode = NULL;
+        rearNode = NULL;
+    }
 
-    void enqueue(const Event &ev)
-    {
-        Node *newNode = new Node;
-        newNode->data = ev;
+    ~EventQueue() {
+        while (!empty()) dequeue();
+    }
+
+    bool empty() {
+        if (frontNode == NULL) return true;
+        return false;
+    }
+
+    void enqueue(const Event& event) {
+        Node* newNode = new Node;
+        newNode->data = event;
         newNode->next = NULL;
 
-        if (rearNode == NULL)
-        {
+        if (rearNode == NULL) {
             frontNode = newNode;
             rearNode = newNode;
-        }
-        else
-        {
+        } else {
             rearNode->next = newNode;
             rearNode = newNode;
         }
     }
 
-    Event front()
-    {
-
+    Event front() {
         return frontNode->data;
     }
 
-    void dequeue()
-    {
-        if (frontNode == NULL)
-            return;
-        Node *temp = frontNode;
+    void dequeue() {
+        if (frontNode == NULL) return;
+
+        Node* oldFront = frontNode;
         frontNode = frontNode->next;
-        if (frontNode == NULL)
-            rearNode = NULL;
-        delete temp;
-    }
 
-    bool empty()
-    {
-        return frontNode == NULL;
-    }
-
-    ~EventQueue()
-    {
-        while (!empty())
-            dequeue();
+        if (frontNode == NULL) rearNode = NULL;
+        delete oldFront;
     }
 };
 
+class PatientHeap {
+private:
+    vector<Patient*> items;
+    Strategy strategy;
 
-int kindFromText(const string &text)
-{
-    if (text == "ARRIVE")
-        return ARRIVE;
-    if (text == "DETERIORATE")
-        return DETERIORATE;
-    if (text == "DOCTOR_ON")
-        return DOCTOR_ON;
-    if (text == "DOCTOR_OFF")
-        return DOCTOR_OFF;
-    if (text == "ROOM_ON")
-        return ROOM_ON;
-    if (text == "ROOM_OFF")
-        return ROOM_OFF;
-    return -1;
-}
+    bool hasHigherPriority(Patient* a, Patient* b) {
+        if (strategy == FIFO) {
+            if (a->arrivalTime != b->arrivalTime) {
+                return a->arrivalTime < b->arrivalTime;
+            }
+            return a->id < b->id;
+        }
 
-int typeFromText(const string &text)
-{
-    if (text == "GENERAL")
-        return GENERAL;
-    if (text == "CARDIAC")
-        return CARDIAC;
-    if (text == "TRAUMA")
-        return TRAUMA;
-    return -1;
-}
+        if (strategy == SEVERITY_ONLY) {
+            if (a->severity != b->severity) {
+                return a->severity < b->severity;
+            }
+            if (a->arrivalTime != b->arrivalTime) {
+                return a->arrivalTime < b->arrivalTime;
+            }
+            return a->id < b->id;
+        }
 
-bool idExists(const int ids[], int count, int id)
-{
-    for (int i = 0; i < count; i++)
-    {
-        if (ids[i] == id)
-            return true;
+        
+        int tierA = 2;
+        int tierB = 2;
+
+        if (a->severity == 1) tierA = 0;
+        else if (a->severity == 2) tierA = 1;
+
+        if (b->severity == 1) tierB = 0;
+        else if (b->severity == 2) tierB = 1;
+
+        if (tierA != tierB) return tierA < tierB;
+
+        if (tierA == 2 && a->dueTime != b->dueTime) {
+            return a->dueTime < b->dueTime;
+        }
+
+        if (a->arrivalTime != b->arrivalTime) {
+            return a->arrivalTime < b->arrivalTime;
+        }
+
+        return a->id < b->id;
+    }
+
+    void swapItems(int first, int second) {
+        Patient* temporary = items[first];
+        items[first] = items[second];
+        items[second] = temporary;
+
+        items[first]->heapPosition = first;
+        items[second]->heapPosition = second;
+    }
+
+    void moveUp(int position) {
+        while (position > 0) {
+            int parent = (position - 1) / 2;
+
+            if (!hasHigherPriority(items[position], items[parent])) break;
+
+            swapItems(position, parent);
+            position = parent;
+        }
+    }
+
+    void moveDown(int position) {
+        int count = (int)items.size();
+
+        while (true) {
+            int left = 2 * position + 1;
+            int right = 2 * position + 2;
+            int best = position;
+
+            if (left < count && hasHigherPriority(items[left], items[best])) {
+                best = left;
+            }
+
+            if (right < count && hasHigherPriority(items[right], items[best])) {
+                best = right;
+            }
+
+            if (best == position) break;
+
+            swapItems(position, best);
+            position = best;
+        }
+    }
+
+public:
+    PatientHeap(Strategy selectedStrategy) {
+        strategy = selectedStrategy;
+    }
+
+    bool empty() {
+        if (items.empty()) return true;
+        return false;
+    }
+
+    Patient* top() {
+        if (items.empty()) return NULL;
+        return items[0];
+    }
+
+    void insert(Patient* patient) {
+        if (patient == NULL) return;
+
+        patient->heapPosition = (int)items.size();
+        items.push_back(patient);
+        moveUp((int)items.size() - 1);
+    }
+
+    void removeAt(int position) {
+        if (position < 0 || position >= (int)items.size()) return;
+
+        Patient* removed = items[position];
+        int last = (int)items.size() - 1;
+
+        if (position != last) {
+            items[position] = items[last];
+            items[position]->heapPosition = position;
+        }
+
+        items.pop_back();
+        removed->heapPosition = -1;
+
+        if (position < (int)items.size()) {
+            moveUp(position);
+            moveDown(items[position]->heapPosition);
+        }
+    }
+
+    Patient* removeTop() {
+        if (items.empty()) return NULL;
+        Patient* answer = items[0];
+        removeAt(0);
+        return answer;
+    }
+
+    void update(Patient* patient) {
+        if (patient == NULL) return;
+        int position = patient->heapPosition;
+        if (position < 0 || position >= (int)items.size()) return;
+
+        moveUp(position);
+        moveDown(patient->heapPosition);
+    }
+};
+
+class CompletionHeap {
+private:
+    vector<Completion> items;
+
+    void swapItems(int a, int b) {
+        Completion temp = items[a];
+        items[a] = items[b];
+        items[b] = temp;
+    }
+
+public:
+    bool empty() {
+        if (items.empty()) return true;
+        return false;
+    }
+
+    Completion top() {
+        return items[0];
+    }
+
+    void insert(const Completion& completion) {
+        items.push_back(completion);
+        int position = (int)items.size() - 1;
+
+        while (position > 0) {
+            int parent = (position - 1) / 2;
+            if (items[parent].time <= items[position].time) break;
+
+            swapItems(parent, position);
+            position = parent;
+        }
+    }
+
+    Completion removeTop() {
+        Completion answer = items[0];
+        int last = (int)items.size() - 1;
+
+        items[0] = items[last];
+        items.pop_back();
+
+        int position = 0;
+        int count = (int)items.size();
+
+        while (true) {
+            int left = 2 * position + 1;
+            int right = 2 * position + 2;
+            int smallest = position;
+
+            if (left < count && items[left].time < items[smallest].time) {
+                smallest = left;
+            }
+
+            if (right < count && items[right].time < items[smallest].time) {
+                smallest = right;
+            }
+
+            if (smallest == position) break;
+
+            swapItems(position, smallest);
+            position = smallest;
+        }
+
+        return answer;
+    }
+};
+
+bool readType(const string& text, TreatmentType& type) {
+    if (text == "GENERAL") {
+        type = GENERAL;
+        return true;
+    }
+    if (text == "CARDIAC") {
+        type = CARDIAC;
+        return true;
+    }
+    if (text == "TRAUMA") {
+        type = TRAUMA;
+        return true;
     }
     return false;
 }
 
-class FileReader
-{
-public:
-    int readEvents(const string &filename, EventQueue &q)
-    {
-        ifstream file(filename.c_str());
-        if (!file.is_open())
-        {
-            cout << "Could not open " << filename << endl;
-            return 0;
-        }
+bool readEventKind(const string& text, EventType& kind) {
+    if (text == "ARRIVE") kind = ARRIVE;
+    else if (text == "DETERIORATE") kind = DETERIORATE;
+    else if (text == "DOCTOR_ON") kind = DOCTOR_ON;
+    else if (text == "DOCTOR_OFF") kind = DOCTOR_OFF;
+    else if (text == "ROOM_ON") kind = ROOM_ON;
+    else if (text == "ROOM_OFF") kind = ROOM_OFF;
+    else return false;
 
-        const int MAX_IDS = 5000;
-        int usedIds[MAX_IDS];
-        int usedCount = 0;
-        int count = 0;
-        int lastTime = -1;
-        int lineNo = 0;
-
-        Event ev;
-        string kindText, typeText, extra;
-
-        while (file >> ev.time >> kindText >> ev.id)
-        {
-            lineNo++;
-            string error = "";
-            ev.severity = 0;
-            ev.type = GENERAL;
-            ev.duration = 0;
-
-            int kind = kindFromText(kindText);
-            if (kind == -1)
-            {
-                error = "unknown event kind";
-            }
-            else if (ev.time < 0 || ev.id <= 0)
-            {
-                error = "time must be non-negative and ID must be positive";
-            }
-            else if (ev.time < lastTime)
-            {
-                error = "events must be in time order";
-            }
-            else
-            {
-                ev.kind = (EventKind)kind;
-
-                if (ev.kind == ARRIVE)
-                {
-                    if (idExists(usedIds, usedCount, ev.id))
-                    {
-                        error = "duplicate patient ID";
-                    }
-                    else if (!(file >> ev.severity >> typeText >> ev.duration))
-                    {
-                        error = "incomplete ARRIVE event";
-                    }
-                    else
-                    {
-                        int type = typeFromText(typeText);
-                        if (ev.severity < 1 || ev.severity > 5)
-                            error = "severity must be from 1 to 5";
-                        else if (type == -1)
-                            error = "unknown treatment type";
-                        else if (ev.duration <= 0)
-                            error = "duration must be positive";
-                        else
-                            ev.type = (Type)type;
-                    }
-                }
-                else if (ev.kind == DETERIORATE)
-                {
-                    if (!(file >> ev.severity))
-                        error = "incomplete DETERIORATE event";
-                    else if (ev.severity < 1 || ev.severity > 5)
-                        error = "severity must be from 1 to 5";
-                }
-            }
-
-            getline(file, extra); 
-
-            if (error.empty())
-            {
-                q.enqueue(ev);
-                lastTime = ev.time;
-                count++;
-                if (ev.kind == ARRIVE && usedCount < MAX_IDS)
-                {
-                    usedIds[usedCount] = ev.id;
-                    usedCount++;
-                }
-            }
-            else
-            {
-                cout << "Skipped line " << lineNo << ": " << error << endl;
-            }
-        }
-
-        file.close();
-        cout << count << " events loaded from " << filename << endl;
-        return count;
-    }
-
-    int readResources(const string &filename, int ids[], int caps[], int maxCount)
-    {
-        ifstream file(filename.c_str());
-        if (!file.is_open())
-        {
-            cout << "Could not open " << filename << endl;
-            return 0;
-        }
-
-        int count = 0;
-        int id, cap;
-        while (count < maxCount && file >> id >> cap)
-        {
-            if (id <= 0 || cap < 1 || cap > 7)
-            {
-                cout << "Skipped invalid resource: " << id << " " << cap << endl;
-            }
-            else
-            {
-                ids[count] = id;
-                caps[count] = cap;
-                count++;
-            }
-        }
-        file.close();
-        return count;
-    }
-};
-
-bool higher(const Patient &a, const Patient &b, Strategy s)
-{
-
-    if (s == FIFO)
-    {
-        if (a.arrival != b.arrival)
-            return a.arrival < b.arrival;
-        return a.id < b.id;
-    }
-
-
-    if (s == SEVERITY_ONLY)
-    {
-        if (a.severity != b.severity)
-            return a.severity < b.severity;
-        if (a.arrival != b.arrival)
-            return a.arrival < b.arrival;
-        return a.id < b.id;
-    }
-
-
-    int tierA = tier(a.severity);
-    int tierB = tier(b.severity);
-
-    if (tierA != tierB)
-        return tierA < tierB;
-
-    if (tierA == 2 && a.due != b.due)
-        return a.due < b.due;
-
-    if (a.arrival != b.arrival)
-        return a.arrival < b.arrival;
-    return a.id < b.id;
+    return true;
 }
 
+bool loadEvents(const string& fileName, vector<Event>& events) {
+    ifstream input(fileName.c_str());
 
-class PatientHeap
-{
-private:
-    static const int MAX_PATIENTS = 5000;
-    Patient *heap[MAX_PATIENTS];
-    int heapSize;
-    Strategy strategy;
-
-    void swapPatients(int a, int b)
-    {
-        Patient *temp = heap[a];
-        heap[a] = heap[b];
-        heap[b] = temp;
-        heap[a]->heapPos = a;
-        heap[b]->heapPos = b;
+    if (!input.is_open()) {
+        cout << "ERROR: Cannot open " << fileName << endl;
+        return false;
     }
 
-    void moveDown(int pos)
-    {
-        while (true)
-        {
-            int left = 2 * pos + 1;
-            int right = 2 * pos + 2;
-            int best = pos;
+    string line;
+    int lineNumber = 0;
+    int previousTime = -1;
 
-            if (left < heapSize && higher(*heap[left], *heap[best], strategy))
-                best = left;
+    while (getline(input, line)) {
+        lineNumber++;
 
-            if (right < heapSize && higher(*heap[right], *heap[best], strategy))
-                best = right;
+        if (line.empty()) continue;
+        if (line[0] == '#') continue;
 
-            if (best == pos)
-                break;
-            swapPatients(pos, best);
-            pos = best;
+        istringstream row(line);
+        Event event;
+        string kindText;
+
+        event.severity = 0;
+        event.type = GENERAL;
+        event.duration = 0;
+
+        if (!(row >> event.time >> kindText >> event.id)) {
+            cout << "Skipped invalid line " << lineNumber << endl;
+            continue;
+        }
+
+        if (!readEventKind(kindText, event.kind)) {
+            cout << "Skipped line " << lineNumber << ": unknown event" << endl;
+            continue;
+        }
+
+        if (event.time < 0 || event.id <= 0 || event.time < previousTime) {
+            cout << "Skipped line " << lineNumber << ": invalid time or ID/order" << endl;
+            continue;
+        }
+
+        bool valid = true;
+
+        if (event.kind == ARRIVE) {
+            string typeText;
+
+            if (!(row >> event.severity >> typeText >> event.duration)) {
+                valid = false;
+            } else if (event.severity < 1 || event.severity > 5) {
+                valid = false;
+            } else if (!readType(typeText, event.type)) {
+                valid = false;
+            } else if (event.duration <= 0) {
+                valid = false;
+            }
+        } else if (event.kind == DETERIORATE) {
+            if (!(row >> event.severity)) {
+                valid = false;
+            } else if (event.severity < 1 || event.severity > 5) {
+                valid = false;
+            }
+        }
+
+        if (valid) {
+            events.push_back(event);
+            previousTime = event.time;
+        } else {
+            cout << "Skipped invalid details on line " << lineNumber << endl;
         }
     }
 
-public:
-    PatientHeap(Strategy s = PROPOSED)
-    {
-        heapSize = 0;
-        strategy = s;
-    }
-
-    bool empty()
-    {
-        return heapSize == 0;
-    }
-
-    int size()
-    {
-        return heapSize;
-    }
-
-    void insert(Patient *p)
-    {
-        if (p == NULL || heapSize >= MAX_PATIENTS)
-            return;
-        heap[heapSize] = p;
-        p->heapPos = heapSize;
-        moveUp(heapSize);
-        heapSize++;
-    }
-
-    Patient *top()
-    {
-        if (empty())
-            return NULL;
-        return heap[0];
-    }
-
-
-    void moveUp(int pos)
-    {
-        while (pos > 0)
-        {
-            int parent = (pos - 1) / 2;
-            if (!higher(*heap[pos], *heap[parent], strategy))
-                break;
-            swapPatients(pos, parent);
-            pos = parent;
-        }
-    }
-
-    void removeAt(int pos)
-    {
-        if (pos < 0 || pos >= heapSize)
-            return;
-
-        Patient *removed = heap[pos];
-        heapSize--;
-
-        if (pos != heapSize)
-        {
-            Patient *movedPatient = heap[heapSize];
-            heap[pos] = movedPatient;
-            movedPatient->heapPos = pos;
-            moveUp(pos);
-            moveDown(movedPatient->heapPos);
-        }
-
-        removed->heapPos = -1;
-    }
-
-
-    void update(Patient *p)
-    {
-        if (p == NULL || p->heapPos < 0 || p->heapPos >= heapSize)
-            return;
-        int pos = p->heapPos;
-        moveUp(pos);
-        moveDown(p->heapPos);
-    }
-
-
-    Patient *removeTop()
-    {
-        if (empty())
-            return NULL;
-        Patient *result = heap[0];
-        removeAt(0);
-        return result;
-    }
-};
-
-
-void patientGetsWorse(Patient *p, int newSeverity, int currentTime,
-                      PatientHeap &correctHeap)
-{
-    if (p == NULL)
-        return;
-    if (p->status != WAITING)
-        return;
-    if (newSeverity < 1 || newSeverity > 5)
-        return;
-
-
-    if (newSeverity >= p->severity)
-        return;
-
-    p->severity = newSeverity;
-    int newDue = currentTime + allowedWait(newSeverity);
-
-
-    if (newDue < p->due)
-        p->due = newDue;
-
-    correctHeap.update(p);
+    input.close();
+    return true;
 }
 
+bool loadResources(const string& fileName, vector<Resource>& resources) {
+    ifstream input(fileName.c_str());
 
-int findFree(Resource resources[], int count, Type type)
-{
-    for (int i = 0; i < count; i++)
-    {
+    if (!input.is_open()) {
+        cout << "ERROR: Cannot open " << fileName << endl;
+        return false;
+    }
+
+    string line;
+    while (getline(input, line)) {
+        if (line.empty()) continue;
+        if (line[0] == '#') continue;
+
+        istringstream row(line);
+        Resource resource;
+
+        if (!(row >> resource.id >> resource.capabilities)) {
+            cout << "Skipped invalid resource line in " << fileName << endl;
+            continue;
+        }
+
+        if (resource.id <= 0 || resource.capabilities < 1 ||
+            resource.capabilities > 7) {
+            cout << "Skipped invalid resource in " << fileName << endl;
+        } else {
+            resource.state = FREE;
+            resource.offPending = false;
+            resource.busyMinutes = 0;
+            resources.push_back(resource);
+        }
+    }
+
+    input.close();
+    return true;
+}
+
+int findResourceIndex(vector<Resource>& resources, int id) {
+    for (int i = 0; i < (int)resources.size(); i++) {
+        if (resources[i].id == id) return i;
+    }
+    return -1;
+}
+
+int findFreeResource(vector<Resource>& resources, TreatmentType type) {
+    for (int i = 0; i < (int)resources.size(); i++) {
         if (resources[i].state == FREE &&
-            canTreat(resources[i].capabilities, type))
-        {
+            canTreat(resources[i].capabilities, type)) {
             return i;
         }
     }
     return -1;
 }
 
-int findById(Resource resources[], int count, int id)
-{
-    for (int i = 0; i < count; i++)
-    {
-        if (resources[i].id == id)
-            return i;
+void switchResourceOn(vector<Resource>& resources, int id) {
+    int position = findResourceIndex(resources, id);
+
+    if (position == -1) {
+        cout << "Resource " << id << " was not found." << endl;
+        return;
     }
-    return -1;
-}
 
-void doctorOn(Resource doctors[], int count, int id)
-{
-    int pos = findById(doctors, count, id);
+    resources[position].offPending = false;
 
-    if (pos != -1)
-    {
-        doctors[pos].offPending = false;
-
-        if (doctors[pos].state == OFF)
-            doctors[pos].state = FREE;
+    if (resources[position].state == OFF) {
+        resources[position].state = FREE;
     }
 }
 
-void doctorOff(Resource doctors[], int count, int id)
-{
-    int pos = findById(doctors, count, id);
+void switchResourceOff(vector<Resource>& resources, int id) {
+    int position = findResourceIndex(resources, id);
 
-    if (pos != -1)
-    {
-        if (doctors[pos].state == BUSY)
-            doctors[pos].offPending = true;
-        else
-            doctors[pos].state = OFF;
+    if (position == -1) {
+        cout << "Resource " << id << " was not found." << endl;
+        return;
+    }
+
+    if (resources[position].state == BUSY) {
+        resources[position].offPending = true;
+        cout << "Resource " << id << " will go OFF after current treatment." << endl;
+    } else {
+        resources[position].state = OFF;
     }
 }
 
-void roomOn(Resource rooms[], int count, int id)
-{
-    int pos = findById(rooms, count, id);
+void finishResourceUse(Resource& resource, int duration) {
+    resource.busyMinutes += duration;
 
-    if (pos != -1)
-    {
-        rooms[pos].offPending = false;
-
-        if (rooms[pos].state == OFF)
-            rooms[pos].state = FREE;
+    if (resource.offPending) {
+        resource.state = OFF;
+    } else {
+        resource.state = FREE;
     }
+
+    resource.offPending = false;
 }
 
-void roomOff(Resource rooms[], int count, int id)
-{
-    int pos = findById(rooms, count, id);
+void makePatientWorse(Patient* patient, int newSeverity,
+                      int currentTime, PatientHeap& heap) {
+    if (patient == NULL) return;
+    if (patient->status != WAITING) return;
+    if (newSeverity < 1 || newSeverity > 5) return;
+    if (newSeverity >= patient->severity) return;
 
-    if (pos != -1)
-    {
-        if (rooms[pos].state == BUSY)
-            rooms[pos].offPending = true;
-        else
-            rooms[pos].state = OFF;
+    patient->severity = newSeverity;
+
+    int newDueTime = currentTime + allowedWait(newSeverity);
+    if (newDueTime < patient->dueTime) {
+        patient->dueTime = newDueTime;
     }
+
+    heap.update(patient);
 }
 
-Assignment allocate(PatientHeap heaps[], Resource doctors[],
-                    int doctorCount, Resource rooms[], int roomCount)
-{
-    Assignment a;
-    a.patient = NULL;
-    a.doctorId = -1;
-    a.roomId = -1;
+Assignment allocateNextPatient(PatientHeap heaps[3],
+                               vector<Resource>& doctors,
+                               vector<Resource>& rooms,
+                               Strategy strategy) {
+    Assignment answer;
 
-    Patient *best = NULL;
+    Patient* bestPatient = NULL;
     int bestHeap = -1;
-    int doctorPos = -1;
-    int roomPos = -1;
+    int bestDoctor = -1;
+    int bestRoom = -1;
 
-    for (int i = 0; i < 3; i++)
-    {
-        if (heaps[i].empty())
-            continue;
+    for (int i = 0; i < 3; i++) {
+        Patient* candidate = heaps[i].top();
 
-        Patient *p = heaps[i].top();
+        if (candidate == NULL) continue;
+        if (candidate->status != WAITING) continue;
 
-        if (p->status != WAITING)
-            continue;
+        int doctorPosition = findFreeResource(doctors, candidate->type);
+        int roomPosition = findFreeResource(rooms, candidate->type);
 
-        int d = findFree(doctors, doctorCount, p->type);
-        int r = findFree(rooms, roomCount, p->type);
+        if (doctorPosition == -1 || roomPosition == -1) continue;
 
-        if (d == -1 || r == -1)
-            continue;
+        bool candidateIsBetter = false;
 
-        if (best == NULL || higher(*p, *best, PROPOSED))
-        {
-            best = p;
+        if (bestPatient == NULL) {
+            candidateIsBetter = true;
+        } else if (strategy == FIFO) {
+            if (candidate->arrivalTime < bestPatient->arrivalTime) {
+                candidateIsBetter = true;
+            } else if (candidate->arrivalTime == bestPatient->arrivalTime &&
+                       candidate->id < bestPatient->id) {
+                candidateIsBetter = true;
+            }
+        } else if (strategy == SEVERITY_ONLY) {
+            if (candidate->severity < bestPatient->severity) {
+                candidateIsBetter = true;
+            } else if (candidate->severity == bestPatient->severity &&
+                       candidate->arrivalTime < bestPatient->arrivalTime) {
+                candidateIsBetter = true;
+            }
+        } else {
+            int candidateTier = 2;
+            int bestTier = 2;
+
+            if (candidate->severity == 1) candidateTier = 0;
+            else if (candidate->severity == 2) candidateTier = 1;
+
+            if (bestPatient->severity == 1) bestTier = 0;
+            else if (bestPatient->severity == 2) bestTier = 1;
+
+            if (candidateTier < bestTier) {
+                candidateIsBetter = true;
+            } else if (candidateTier == bestTier) {
+                if (candidateTier == 2 &&
+                    candidate->dueTime < bestPatient->dueTime) {
+                    candidateIsBetter = true;
+                } else if ((candidateTier != 2 ||
+                            candidate->dueTime == bestPatient->dueTime) &&
+                           candidate->arrivalTime < bestPatient->arrivalTime) {
+                    candidateIsBetter = true;
+                }
+            }
+        }
+
+        if (candidateIsBetter) {
+            bestPatient = candidate;
             bestHeap = i;
-            doctorPos = d;
-            roomPos = r;
+            bestDoctor = doctorPosition;
+            bestRoom = roomPosition;
         }
     }
 
-    if (best == NULL)
-        return a;
+    if (bestPatient == NULL) return answer;
 
     heaps[bestHeap].removeTop();
+    bestPatient->status = IN_TREATMENT;
 
-    best->status = IN_TREATMENT;
+    doctors[bestDoctor].state = BUSY;
+    rooms[bestRoom].state = BUSY;
 
-    doctors[doctorPos].state = BUSY;
-    rooms[roomPos].state = BUSY;
+    answer.patient = bestPatient;
+    answer.doctorIndex = bestDoctor;
+    answer.roomIndex = bestRoom;
 
-    a.patient = best;
-    a.doctorId = doctors[doctorPos].id;
-    a.roomId = rooms[roomPos].id;
-
-    return a;
+    return answer;
 }
 
+struct Results {
+    int totalPatients;
+    int completedPatients;
+    int waitingPatients;
+    int totalWaitingMinutes;
+    int maximumWaitingMinutes;
+    int criticalPatientsStarted;
+    int totalCriticalResponseMinutes;
+    int patientsOverWaitLimit;
+    int simulationEndTime;
+    double doctorUtilization;
+    double roomUtilization;
 
-class CompletionHeap
-{
-private:
-    vector<Completion> heap;
-
-public:
-    bool empty()
-    {
-        return heap.size() == 0;
-    }
-
-    void insert(Completion c)
-    {
-        heap.push_back(c);
-
-        int i = heap.size() - 1;
-
-        while (i > 0)
-        {
-            int parent = (i - 1) / 2;
-
-            if (heap[parent].time <= heap[i].time)
-                break;
-
-            Completion temp = heap[parent];
-            heap[parent] = heap[i];
-            heap[i] = temp;
-
-            i = parent;
-        }
-    }
-
-    Completion top()
-    {
-        return heap[0];
-    }
-
-    Completion removeTop()
-    {
-        Completion result = heap[0];
-
-        heap[0] = heap[heap.size() - 1];
-        heap.pop_back();
-
-        int i = 0;
-        int n = heap.size();
-
-        while (true)
-        {
-            int left = 2 * i + 1;
-            int right = 2 * i + 2;
-            int smallest = i;
-
-            if (left < n &&
-                heap[left].time < heap[smallest].time)
-                smallest = left;
-
-            if (right < n &&
-                heap[right].time < heap[smallest].time)
-                smallest = right;
-
-            if (smallest == i)
-                break;
-
-            Completion temp = heap[i];
-            heap[i] = heap[smallest];
-            heap[smallest] = temp;
-
-            i = smallest;
-        }
-
-        return result;
+    Results() {
+        totalPatients = 0;
+        completedPatients = 0;
+        waitingPatients = 0;
+        totalWaitingMinutes = 0;
+        maximumWaitingMinutes = 0;
+        criticalPatientsStarted = 0;
+        totalCriticalResponseMinutes = 0;
+        patientsOverWaitLimit = 0;
+        simulationEndTime = 0;
+        doctorUtilization = 0.0;
+        roomUtilization = 0.0;
     }
 };
 
+Results runSimulation(const vector<Event>& sourceEvents,
+                      const vector<Resource>& sourceDoctors,
+                      const vector<Resource>& sourceRooms,
+                      Strategy strategy,
+                      bool showDetailedLog) {
+    EventQueue eventQueue;
 
-
-int main()
-{
-    EventQueue events;
-    FileReader reader;
-
-    reader.readEvents("events.txt", events);
-
-    Resource doctors[100];
-    Resource rooms[100];
-
-    int doctorIds[100], doctorCaps[100];
-    int roomIds[100], roomCaps[100];
-
-    int doctorCount = reader.readResources(
-        "doctors.txt", doctorIds, doctorCaps, 100);
-
-    int roomCount = reader.readResources(
-        "rooms.txt", roomIds, roomCaps, 100);
-
-    for (int i = 0; i < doctorCount; i++)
-    {
-        doctors[i].id = doctorIds[i];
-        doctors[i].capabilities = doctorCaps[i];
-        doctors[i].state = FREE;
-        doctors[i].offPending = false;
-        doctors[i].busyMinutes = 0;
+    for (int i = 0; i < (int)sourceEvents.size(); i++) {
+        eventQueue.enqueue(sourceEvents[i]);
     }
 
-    for (int i = 0; i < roomCount; i++)
-    {
-        rooms[i].id = roomIds[i];
-        rooms[i].capabilities = roomCaps[i];
-        rooms[i].state = FREE;
-        rooms[i].offPending = false;
-        rooms[i].busyMinutes = 0;
-    }
+    vector<Resource> doctors = sourceDoctors;
+    vector<Resource> rooms = sourceRooms;
 
     AVLTree patientTree;
-
-    PatientHeap heaps[3] = {
-        PatientHeap(PROPOSED),
-        PatientHeap(PROPOSED),
-        PatientHeap(PROPOSED)
+    PatientHeap patientHeaps[3] = {
+        PatientHeap(strategy),
+        PatientHeap(strategy),
+        PatientHeap(strategy)
     };
 
     CompletionHeap completionHeap;
+    vector<Patient*> allPatients;
 
-    vector<Patient *> patients;
-
+    Results results;
     int currentTime = 0;
 
-    while (!events.empty() || !completionHeap.empty())
-    {
-        int eventTime = 999999;
-        int completionTime = 999999;
+    if (showDetailedLog) {
+        cout << "\n========== " << strategyName(strategy) << " simulation ==========\n";
+    }
 
-        if (!events.empty())
-            eventTime = events.front().time;
+    while (!eventQueue.empty() || !completionHeap.empty()) {
+        int nextEventTime = INT_MAX;
+        int nextCompletionTime = INT_MAX;
 
-        if (!completionHeap.empty())
-            completionTime = completionHeap.top().time;
+        if (!eventQueue.empty()) {
+            nextEventTime = eventQueue.front().time;
+        }
 
-        if (eventTime < completionTime)
-            currentTime = eventTime;
-        else
-            currentTime = completionTime;
+        if (!completionHeap.empty()) {
+            nextCompletionTime = completionHeap.top().time;
+        }
 
-        cout << "\nTime: " << currentTime << endl;
-
-
+        if (nextEventTime < nextCompletionTime) {
+            currentTime = nextEventTime;
+        } else {
+            currentTime = nextCompletionTime;
+        }
 
         while (!completionHeap.empty() &&
-               completionHeap.top().time == currentTime)
-        {
-            Completion c = completionHeap.removeTop();
+               completionHeap.top().time == currentTime) {
+            Completion completion = completionHeap.removeTop();
+            Patient* patient = completion.patient;
 
-            Patient *p = c.patient;
-            p->status = DONE;
+            patient->status = DONE;
+            finishResourceUse(doctors[completion.doctorIndex],
+                              patient->treatmentDuration);
+            finishResourceUse(rooms[completion.roomIndex],
+                              patient->treatmentDuration);
 
-            int d = findById(doctors, doctorCount, c.doctorId);
-            int r = findById(rooms, roomCount, c.roomId);
-
-            if (d != -1)
-            {
-                doctors[d].busyMinutes += p->duration;
-
-                if (doctors[d].offPending)
-                    doctors[d].state = OFF;
-                else
-                    doctors[d].state = FREE;
-
-                doctors[d].offPending = false;
+            if (showDetailedLog) {
+                cout << "Time " << currentTime << ": Patient "
+                     << patient->id << " completed treatment.\n";
             }
-
-            if (r != -1)
-            {
-                rooms[r].busyMinutes += p->duration;
-
-                if (rooms[r].offPending)
-                    rooms[r].state = OFF;
-                else
-                    rooms[r].state = FREE;
-
-                rooms[r].offPending = false;
-            }
-
-            cout << "Patient " << p->id
-                 << " treatment completed." << endl;
         }
 
+        while (!eventQueue.empty() && eventQueue.front().time == currentTime) {
+            Event event = eventQueue.front();
+            eventQueue.dequeue();
 
+            if (event.kind == ARRIVE) {
+                Patient newPatient;
+                newPatient.id = event.id;
+                newPatient.severity = event.severity;
+                newPatient.arrivalTime = event.time;
+                newPatient.dueTime = event.time + allowedWait(event.severity);
+                newPatient.treatmentDuration = event.duration;
+                newPatient.type = event.type;
+                newPatient.status = WAITING;
+                newPatient.heapPosition = -1;
 
-        while (!events.empty() &&
-               events.front().time == currentTime)
-        {
-            Event ev = events.front();
-            events.dequeue();
+                Patient* savedPatient = patientTree.insert(newPatient);
 
-            if (ev.kind == ARRIVE)
-            {
-                Patient p;
+                if (savedPatient != NULL) {
+                    patientHeaps[(int)savedPatient->type].insert(savedPatient);
+                    allPatients.push_back(savedPatient);
 
-                p.id = ev.id;
-                p.severity = ev.severity;
-                p.arrival = ev.time;
-                p.due = ev.time + allowedWait(ev.severity);
-                p.duration = ev.duration;
-                p.type = ev.type;
-                p.status = WAITING;
-                p.heapPos = -1;
-
-                Patient *saved = patientTree.insert(p);
-
-                if (saved != NULL)
-                {
-                    heaps[(int)saved->type].insert(saved);
-                    patients.push_back(saved);
-
-                    cout << "Patient " << saved->id
-                         << " arrived." << endl;
+                    if (showDetailedLog) {
+                        cout << "Time " << currentTime << ": Patient "
+                             << savedPatient->id << " arrived, severity "
+                             << savedPatient->severity << ", type "
+                             << typeName(savedPatient->type) << ".\n";
+                    }
+                } else if (showDetailedLog) {
+                    cout << "Duplicate patient ID " << event.id
+                         << " was ignored.\n";
                 }
-            }
+            } else if (event.kind == DETERIORATE) {
+                Patient* patient = patientTree.find(event.id);
 
-            else if (ev.kind == DETERIORATE)
-            {
-                Patient *p = patientTree.find(ev.id);
+                if (patient != NULL && patient->status == WAITING &&
+                    event.severity < patient->severity) {
+                    makePatientWorse(patient, event.severity, currentTime,
+                                     patientHeaps[(int)patient->type]);
 
-                if (p != NULL && p->status == WAITING &&
-                    ev.severity < p->severity)
-                {
-                    patientGetsWorse(
-                        p, ev.severity, currentTime,
-                        heaps[(int)p->type]);
-
-                    cout << "Patient " << p->id
-                         << " condition changed." << endl;
+                    if (showDetailedLog) {
+                        cout << "Time " << currentTime << ": Patient "
+                             << patient->id << " deteriorated to severity "
+                             << patient->severity << ".\n";
+                    }
                 }
-            }
-
-            else if (ev.kind == DOCTOR_ON)
-            {
-                doctorOn(doctors, doctorCount, ev.id);
-            }
-
-            else if (ev.kind == DOCTOR_OFF)
-            {
-                doctorOff(doctors, doctorCount, ev.id);
-            }
-
-            else if (ev.kind == ROOM_ON)
-            {
-                roomOn(rooms, roomCount, ev.id);
-            }
-
-            else if (ev.kind == ROOM_OFF)
-            {
-                roomOff(rooms, roomCount, ev.id);
+            } else if (event.kind == DOCTOR_ON) {
+                switchResourceOn(doctors, event.id);
+            } else if (event.kind == DOCTOR_OFF) {
+                switchResourceOff(doctors, event.id);
+            } else if (event.kind == ROOM_ON) {
+                switchResourceOn(rooms, event.id);
+            } else if (event.kind == ROOM_OFF) {
+                switchResourceOff(rooms, event.id);
             }
         }
 
+        while (true) {
+            Assignment assignment = allocateNextPatient(
+                patientHeaps, doctors, rooms, strategy);
 
+            if (assignment.patient == NULL) break;
 
-        while (true)
-        {
-            Assignment a = allocate(
-                heaps, doctors, doctorCount,
-                rooms, roomCount);
+            Patient* patient = assignment.patient;
+            int waitingTime = currentTime - patient->arrivalTime;
 
-            if (a.patient == NULL)
-                break;
+            results.totalWaitingMinutes += waitingTime;
+            if (waitingTime > results.maximumWaitingMinutes) {
+                results.maximumWaitingMinutes = waitingTime;
+            }
 
-            Completion c;
+            if (waitingTime > allowedWait(patient->severity)) {
+                results.patientsOverWaitLimit++;
+            }
 
-            c.time = currentTime + a.patient->duration;
-            c.doctorId = a.doctorId;
-            c.roomId = a.roomId;
-            c.patient = a.patient;
+            if (patient->severity == 1) {
+                results.criticalPatientsStarted++;
+                results.totalCriticalResponseMinutes += waitingTime;
+            }
 
-            completionHeap.insert(c);
+            Completion completion;
+            completion.time = currentTime + patient->treatmentDuration;
+            completion.doctorIndex = assignment.doctorIndex;
+            completion.roomIndex = assignment.roomIndex;
+            completion.patient = patient;
 
-            cout << "Patient " << a.patient->id
-                 << " assigned to Doctor " << a.doctorId
-                 << " and Room " << a.roomId << endl;
+            completionHeap.insert(completion);
+
+            if (showDetailedLog) {
+                cout << "Time " << currentTime << ": Patient "
+                     << patient->id << " assigned to Doctor "
+                     << doctors[assignment.doctorIndex].id
+                     << " and Room " << rooms[assignment.roomIndex].id
+                     << ". Waiting time = " << waitingTime << " minutes.\n";
+            }
         }
     }
 
+    results.totalPatients = (int)allPatients.size();
 
+    for (int i = 0; i < (int)allPatients.size(); i++) {
+        if (allPatients[i]->status == DONE) {
+            results.completedPatients++;
+        } else if (allPatients[i]->status == WAITING) {
+            results.waitingPatients++;
 
-    int completed = 0;
-    int waiting = 0;
-
-    for (int i = 0; i < patients.size(); i++)
-    {
-        if (patients[i]->status == DONE)
-            completed++;
-
-        if (patients[i]->status == WAITING)
-            waiting++;
+            int waitingTime = currentTime - allPatients[i]->arrivalTime;
+            if (waitingTime > results.maximumWaitingMinutes) {
+                results.maximumWaitingMinutes = waitingTime;
+            }
+            if (waitingTime > allowedWait(allPatients[i]->severity)) {
+                results.patientsOverWaitLimit++;
+            }
+        }
     }
 
-    cout << "\n========== FINAL RESULTS ==========" << endl;
+    results.simulationEndTime = currentTime;
 
-    cout << "Total Patients: " << patients.size() << endl;
-    cout << "Completed Patients: " << completed << endl;
-    cout << "Waiting Patients: " << waiting << endl;
-
-    cout << "\nDoctor Busy Minutes:" << endl;
-
-    for (int i = 0; i < doctorCount; i++)
-    {
-        cout << "Doctor " << doctors[i].id << ": "
-             << doctors[i].busyMinutes << endl;
+    int totalDoctorBusy = 0;
+    for (int i = 0; i < (int)doctors.size(); i++) {
+        totalDoctorBusy += doctors[i].busyMinutes;
     }
 
-    cout << "\nRoom Busy Minutes:" << endl;
-
-    for (int i = 0; i < roomCount; i++)
-    {
-        cout << "Room " << rooms[i].id << ": "
-             << rooms[i].busyMinutes << endl;
+    int totalRoomBusy = 0;
+    for (int i = 0; i < (int)rooms.size(); i++) {
+        totalRoomBusy += rooms[i].busyMinutes;
     }
+
+    if (currentTime > 0 && !doctors.empty()) {
+        double availableDoctorMinutes =
+            (double)doctors.size() * (double)currentTime;
+        results.doctorUtilization =
+            100.0 * (double)totalDoctorBusy / availableDoctorMinutes;
+    }
+
+    if (currentTime > 0 && !rooms.empty()) {
+        double availableRoomMinutes =
+            (double)rooms.size() * (double)currentTime;
+        results.roomUtilization =
+            100.0 * (double)totalRoomBusy / availableRoomMinutes;
+    }
+
+    return results;
+}
+
+void printResults(const Results& results, Strategy strategy) {
+    cout << "\n--- " << strategyName(strategy) << " results ---\n";
+    cout << "Total patients: " << results.totalPatients << "\n";
+    cout << "Completed patients: " << results.completedPatients << "\n";
+    cout << "Still waiting: " << results.waitingPatients << "\n";
+
+    double averageWaiting = 0.0;
+    if (results.completedPatients > 0) {
+        averageWaiting = (double)results.totalWaitingMinutes /
+                         (double)results.completedPatients;
+    }
+
+    cout << fixed << setprecision(2);
+    cout << "Average waiting time of assigned patients: "
+         << averageWaiting << " minutes\n";
+    cout << "Maximum waiting time: "
+         << results.maximumWaitingMinutes << " minutes\n";
+
+    double averageCriticalResponse = 0.0;
+    if (results.criticalPatientsStarted > 0) {
+        averageCriticalResponse =
+            (double)results.totalCriticalResponseMinutes /
+            (double)results.criticalPatientsStarted;
+    }
+
+    cout << "Average critical-patient response time: "
+         << averageCriticalResponse << " minutes\n";
+    cout << "Patients exceeding waiting limit: "
+         << results.patientsOverWaitLimit << "\n";
+    cout << "Doctor utilization: "
+         << results.doctorUtilization << "%\n";
+    cout << "Room utilization: "
+         << results.roomUtilization << "%\n";
+    cout << "Simulation end time: "
+         << results.simulationEndTime << " minutes\n";
+}
+
+int main() {
+    vector<Event> events;
+    vector<Resource> doctors;
+    vector<Resource> rooms;
+
+    cout << "Hospital Emergency Department Patient Flow System\n";
+    cout << "Loading input files...\n";
+
+    if (!loadEvents("events.txt", events)) {
+        cout << "Please place events.txt in the program folder.\n";
+        return 1;
+    }
+
+    if (!loadResources("doctors.txt", doctors)) {
+        cout << "Please place doctors.txt in the program folder.\n";
+        return 1;
+    }
+
+    if (!loadResources("rooms.txt", rooms)) {
+        cout << "Please place rooms.txt in the program folder.\n";
+        return 1;
+    }
+
+    if (doctors.empty() || rooms.empty()) {
+        cout << "At least one doctor and one room are required.\n";
+        return 1;
+    }
+
+    cout << "Events loaded: " << events.size() << "\n";
+    cout << "Doctors loaded: " << doctors.size() << "\n";
+    cout << "Rooms loaded: " << rooms.size() << "\n";
+
+    Results proposed = runSimulation(events, doctors, rooms, PROPOSED, true);
+    printResults(proposed, PROPOSED);
+
+    Results fifo = runSimulation(events, doctors, rooms, FIFO, false);
+    printResults(fifo, FIFO);
+
+    Results severity = runSimulation(events, doctors, rooms, SEVERITY_ONLY, false);
+    printResults(severity, SEVERITY_ONLY);
+
+    cout << "\n========== COMPARATIVE EVALUATION ==========\n";
+    cout << "All three strategies used the same input files.\n";
+    cout << "Compare average waiting, maximum waiting, critical response,\n";
+    cout << "patients over the waiting limit, and resource utilization.\n";
+
+    cout << "\nNote: Utilization is calculated as total busy minutes divided by\n";
+    cout << "number of resources multiplied by the simulation duration.\n";
 
     return 0;
 }
